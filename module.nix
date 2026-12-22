@@ -7,20 +7,24 @@
 
 let
   cfg = config.programs.flclashx;
-  installer = pkgs.writeShellApplication {
-    name = "install-flclashx";
-    runtimeInputs = [ pkgs.coreutils ];
-    text = builtins.readFile ./install.sh;
-  };
+  owner = config.users.users.${cfg.user} or { };
+  uid = owner.uid or null;
+  gid = config.users.groups.${owner.group or ""}.gid or null;
 in
 {
   options.programs.flclashx = {
     enable = lib.mkEnableOption "FlClashX with TUN support";
+    user = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      example = "alice";
+      description = "User allowed to control the Helper. Set a fixed nonzero UID and primary group GID.";
+    };
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ./package.nix { };
       defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
-      description = "Prepared FlClashX binary bundle to install in /opt.";
+      description = "FlClashX package containing the matching GUI, Helper and Core.";
     };
     autostart = lib.mkOption {
       type = lib.types.bool;
@@ -35,24 +39,43 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # Keep the bundle and its library closure rooted in the system generation.
+    assertions = [
+      {
+        assertion = cfg.user != "" && uid != null && uid > 0 && gid != null && gid > 0;
+        message = "programs.flclashx.user must name a declared user with a fixed positive UID and primary group GID.";
+      }
+    ];
+
     environment.systemPackages = [ cfg.package ];
 
-    system.build.flclashxInstaller = installer;
-    systemd.services.flclashx-install = {
-      description = "Prepare the FlClashX bundle and setuid core in /opt";
-      stopIfChanged = true;
+    # The Helper checks peer credentials and launches the verified Core itself.
+    # It must see the GUI's /tmp/FlClashSocket_*.sock in the same namespace.
+    systemd.services.flclashx-helper = {
+      description = "FlClashX TUN Helper";
       wantedBy = [ "multi-user.target" ];
-      before = [
-        "display-manager.service"
-        "graphical.target"
+      wants = [ "network-online.target" ];
+      after = [
+        "network-online.target"
+        "nftables.service"
+        "iptables.service"
       ];
+      unitConfig = {
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
+      };
+      environment = {
+        FLCLASH_HELPER_OWNER_UID = toString uid;
+        FLCLASH_HELPER_OWNER_GID = toString gid;
+      };
       serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${installer}/bin/install-flclashx ${cfg.package} /opt";
-        ExecStop = "${installer}/bin/install-flclashx --remove /opt";
-        UMask = "0022";
+        Type = "simple";
+        ExecStart = "${cfg.package}/share/flclashx/FlClashXHelperService";
+        User = "root";
+        Group = toString gid;
+        RuntimeDirectory = "flclashx";
+        RuntimeDirectoryMode = "0755";
+        Restart = "on-failure";
+        RestartSec = 5;
       };
     };
 

@@ -9,13 +9,7 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       package = pkgs.callPackage ./package.nix { };
-      testSystem = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          self.nixosModules.default
-          { programs.flclashx.enable = true; }
-        ];
-      };
+      module = self.nixosModules.default;
     in
     {
       packages.${system} = {
@@ -24,8 +18,9 @@
       };
       nixosModules.default = import ./module.nix;
       checks.${system} = {
-        package = package;
-        installer = testSystem.config.system.build.flclashxInstaller;
+        inherit package;
+        module = import ./tests/module.nix { inherit nixpkgs pkgs module; };
+        helper = import ./tests/helper.nix { inherit pkgs module package; };
       };
       formatter.${system} = pkgs.nixfmt-tree;
     };
