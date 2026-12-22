@@ -3,6 +3,9 @@
   stdenv,
   fetchurl,
   dpkg,
+  jq,
+  jre21_minimal,
+  libsecret,
   autoPatchelfHook,
   wrapGAppsHook3,
   makeWrapper,
@@ -31,9 +34,10 @@
 }:
 
 let
-  version = "0.4.2";
+  version = "0.5.12";
   # Include libraries loaded with dlopen, not only ELF DT_NEEDED entries.
   runtimeLibraries = [
+    libsecret
     libepoxy
     libglvnd
     libayatana-appindicator
@@ -49,12 +53,13 @@ stdenv.mkDerivation {
   inherit version;
 
   src = fetchurl {
-    url = "https://github.com/pluralplay/FlClashX/releases/download/v${version}/FlClashX-linux-amd64.deb";
-    hash = "sha256-whT1GPvJ/ZRoZtNSifX2y6BvHDswZyidYyrVo5rFGIA=";
+    url = "https://github.com/flclashx/FlClashX/releases/download/v${version}/FlClashX-linux-amd64.deb";
+    hash = "sha256-9BXzHSx0icwavdlyHme7fE3uiVmqMzS2MBe0FVirIvw=";
   };
 
   nativeBuildInputs = [
     dpkg
+    jq
     autoPatchelfHook
     wrapGAppsHook3
     makeWrapper
@@ -73,8 +78,12 @@ stdenv.mkDerivation {
     libXrandr
     libXinerama
     libXi
-  ] ++ runtimeLibraries;
+  ]
+  ++ runtimeLibraries;
   runtimeDependencies = runtimeLibraries;
+  # Dart opens the Rust bridge from the Flutter engine with dlopen. The GUI
+  # executable's RUNPATH alone is not used for that lookup.
+  appendRunpaths = [ "${placeholder "out"}/share/flclashx/lib" ];
 
   unpackPhase = ''
     runHook preUnpack
@@ -89,35 +98,37 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p "$out/share/flclashx" "$out/bin" "$out/libexec" "$out/share/applications"
+    mkdir -p "$out/share/flclashx" "$out/bin" "$out/share/applications"
     cp -a unpacked/opt/FlClashX/. "$out/share/flclashx/"
     chmod -R u+w,go-w "$out/share/flclashx"
-    chmod 755 "$out/share/flclashx/FlClashX" "$out/share/flclashx/FlClashCore"
+    chmod 755 "$out/share/flclashx/"{FlClashX,FlClashCore,FlClashXHelperService}
 
     install -Dm644 unpacked/usr/share/icons/hicolor/256x256/apps/FlClashX.png \
       "$out/share/icons/hicolor/256x256/apps/flclashx.png"
     cp unpacked/usr/share/applications/com.follow.clashx.desktop \
       "$out/share/applications/flclashx.desktop"
     sed -i \
-      -e 's|^Exec=.*|Exec=flclashx|' \
+      -e 's|^Exec=.*|Exec=flclashx %u|' \
       -e 's|^Icon=.*|Icon=flclashx|' \
       "$out/share/applications/flclashx.desktop"
-    cat > "$out/libexec/flclashx-launch" <<'EOF'
-    #!${stdenv.shell}
-    cd /opt/FlClashX || exit 1
-    exec /opt/FlClashX/FlClashX "$@"
-    EOF
-    chmod 755 "$out/libexec/flclashx-launch"
     runHook postInstall
   '';
 
   preFixup = ''
     addAutoPatchelfSearchPath "$out/share/flclashx/lib"
+    # libdartjni.so links against libjvm.so.
+    addAutoPatchelfSearchPath "${jre21_minimal}/lib/server"
   '';
   postFixup = ''
-    makeWrapper "$out/libexec/flclashx-launch" "$out/bin/flclashx" \
+    makeWrapper "$out/share/flclashx/FlClashX" "$out/bin/flclashx" \
+      --chdir "$out/share/flclashx" \
       "''${gappsWrapperArgs[@]}" \
-      --prefix PATH : ${lib.makeBinPath [ coreutils xdg-utils ]} \
+      --prefix PATH : ${
+        lib.makeBinPath [
+          coreutils
+          xdg-utils
+        ]
+      } \
       --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${lib.makeLibraryPath runtimeLibraries}"
     ln -s flclashx "$out/bin/FlClashX"
   '';
@@ -125,24 +136,30 @@ stdenv.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    test -x "$out/share/flclashx/FlClashX"
-    test -x "$out/share/flclashx/FlClashCore"
-    test ! -L "$out/share/flclashx/FlClashX"
-    test ! -L "$out/share/flclashx/FlClashCore"
-    test "$(head -c 4 "$out/share/flclashx/FlClashX")" = $'\x7fELF'
-    test "$(head -c 4 "$out/share/flclashx/FlClashCore")" = $'\x7fELF'
+    bundle="$out/share/flclashx"
+    for executable in FlClashX FlClashCore FlClashXHelperService; do
+      file="$bundle/$executable"
+      test -x "$file" && test ! -L "$file" && test ! -u "$file" || exit 1
+      test "$(head -c 4 "$file")" = $'\x7fELF'
+    done
+    # The Helper embeds the hash of the unmodified upstream Core.
+    expected=$(jq -er '.coreSha256' "$bundle/manifest.json")
+    test "$expected" = "$(sha256sum "$bundle/FlClashCore" | cut -d' ' -f1)"
+    test -x "$out/bin/FlClashX"
+    test -f "$bundle/lib/librust_api.so"
+    patchelf --print-rpath "$bundle/lib/libflutter_linux_gtk.so" | tr ':' '\n' | grep -Fx "$bundle/lib"
     test -f "$out/share/flclashx/lib/libflutter_linux_gtk.so"
     test -f "$out/share/flclashx/lib/libapp.so"
     test -d "$out/share/flclashx/data/flutter_assets"
     test -f "$out/share/flclashx/data/icudtl.dat"
-    grep -qx 'Exec=flclashx' "$out/share/applications/flclashx.desktop"
+    grep -qx 'Exec=flclashx %u' "$out/share/applications/flclashx.desktop"
     grep -qx 'Icon=flclashx' "$out/share/applications/flclashx.desktop"
     runHook postInstallCheck
   '';
 
   meta = {
-    description = "FlClashX binary bundle for a root-owned installation in /opt";
-    homepage = "https://github.com/pluralplay/FlClashX";
+    description = "FlClashX proxy client with Mihomo Core and Linux TUN Helper";
+    homepage = "https://github.com/flclashx/FlClashX";
     license = lib.licenses.gpl3Only;
     platforms = [ "x86_64-linux" ];
     mainProgram = "flclashx";
