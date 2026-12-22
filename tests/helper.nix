@@ -27,13 +27,18 @@ pkgs.testers.runNixOSTest {
       trap 'kill "$pid" || true' EXIT
       window=$(timeout 40 xdotool search --sync --onlyvisible --limit 1 --pid "$pid" --name FlClashX)
       test "$(readlink /proc/$pid/exe)" = "${package}/share/flclashx/FlClashX"
-      # The GTK window can be mapped before Flutter has drawn its first frame.
+      # InitErrorApp also paints a visible window. Only successful startup
+      # loads the bundled Rust bridge and publishes the local CLI endpoint.
+      data="$HOME/.local/share/com.follow.clashx"
       for attempt in {1..20}; do
-        colors=$(xwd -silent -id "$window" | magick xwd:- -format '%k' info:)
-        if [ "$colors" -gt 64 ]; then exit 0; fi
+        if test -s "$data/core-cli.json"; then
+          grep -Fq "${package}/share/flclashx/lib/librust_api.so" "/proc/$pid/maps"
+          colors=$(xwd -silent -id "$window" | magick xwd:- -format '%k' info:)
+          if [ "$colors" -gt 64 ]; then exit 0; fi
+        fi
         sleep 1
       done
-      echo "FlClashX window stayed blank" >&2
+      echo "FlClashX did not finish initialization or draw a frame" >&2
       exit 1
     '';
     boot.kernelModules = [ "tun" ];

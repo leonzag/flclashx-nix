@@ -58,6 +58,14 @@ GUI проверяет готовность Helper. Путь с отдельно
 символы. [Helper сверяет хеш ядра перед запуском](https://github.com/flclashx/FlClashX/blob/v0.5.12/services/helper/src/service/hub.rs#L250-L344).
 Проверка сборки после fixup сравнивает его с `manifest.json`.
 
+Flutter загружает `librust_api.so` по имени через `dlopen`. Поэтому каталог
+комплекта `share/flclashx/lib` должен присутствовать в RUNPATH самого движка
+`libflutter_linux_gtk.so`. При ошибке загрузки GUI всё равно показывает окно.
+В [main.dart](https://github.com/flclashx/FlClashX/blob/v0.5.12/lib/main.dart#L44-L78)
+сервер команд запускается только после успешной инициализации. Тест в чистой
+VM проверяет создание `core-cli.json` и загрузку комплектной библиотеки в
+процесс GUI. Содержимое файла включает токен и не должно попадать в журналы.
+
 ## Параметры службы
 
 Модуль воспроизводит [службу Linux](https://github.com/flclashx/FlClashX/blob/v0.5.12/services/helper/src/service/linux.rs#L148-L192).

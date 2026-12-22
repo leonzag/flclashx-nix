@@ -81,6 +81,9 @@ stdenv.mkDerivation {
   ]
   ++ runtimeLibraries;
   runtimeDependencies = runtimeLibraries;
+  # Dart opens the Rust bridge from the Flutter engine with dlopen. The GUI
+  # executable's RUNPATH alone is not used for that lookup.
+  appendRunpaths = [ "${placeholder "out"}/share/flclashx/lib" ];
 
   unpackPhase = ''
     runHook preUnpack
@@ -143,6 +146,8 @@ stdenv.mkDerivation {
     expected=$(jq -er '.coreSha256' "$bundle/manifest.json")
     test "$expected" = "$(sha256sum "$bundle/FlClashCore" | cut -d' ' -f1)"
     test -x "$out/bin/FlClashX"
+    test -f "$bundle/lib/librust_api.so"
+    patchelf --print-rpath "$bundle/lib/libflutter_linux_gtk.so" | tr ':' '\n' | grep -Fx "$bundle/lib"
     test -f "$out/share/flclashx/lib/libflutter_linux_gtk.so"
     test -f "$out/share/flclashx/lib/libapp.so"
     test -d "$out/share/flclashx/data/flutter_assets"
