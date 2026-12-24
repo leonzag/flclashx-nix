@@ -31,8 +31,12 @@ let
   enabled = evaluate {
     enable = true;
     user = "alice";
-    autostart = false;
     tunInterface = "TestTun";
+  };
+  systemWide = evaluate {
+    enable = true;
+    user = "alice";
+    autostart = true;
   };
   valid = config: builtins.all (item: item.assertion) config.assertions;
   invalid =
@@ -45,10 +49,19 @@ let
 in
 assert valid disabled;
 assert !(disabled.systemd.services ? flclashx-helper);
+assert !(disabled.systemd.user.paths ? flclashx-autostart);
+assert !(disabled.systemd.user.services ? flclashx-autostart);
 assert !(disabled.environment.etc ? "xdg/autostart/FlClashX.desktop");
 assert valid enabled;
 assert !(enabled.systemd.services ? flclashx-install);
 assert !(enabled.environment.etc ? "xdg/autostart/FlClashX.desktop");
+assert enabled.systemd.user.paths.flclashx-autostart.unitConfig.ConditionUser == "alice";
+assert enabled.systemd.user.services.flclashx-autostart.unitConfig.ConditionUser == "alice";
+assert valid systemWide;
+assert
+  systemWide.environment.etc."xdg/autostart/FlClashX.desktop".source
+  == "${systemWide.programs.flclashx.package}/share/applications/flclashx.desktop";
+assert systemWide.systemd.user.paths ? flclashx-autostart;
 assert builtins.elem "TestTun" enabled.networking.firewall.trustedInterfaces;
 assert helper.environment.FLCLASH_HELPER_OWNER_UID == "1200";
 assert helper.environment.FLCLASH_HELPER_OWNER_GID == "1100";

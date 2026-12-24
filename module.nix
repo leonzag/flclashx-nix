@@ -10,6 +10,7 @@ let
   owner = config.users.users.${cfg.user} or { };
   uid = owner.uid or null;
   gid = config.users.groups.${owner.group or ""}.gid or null;
+  autostartEntry = "%h/.config/autostart/FlClashX.desktop";
 in
 {
   options.programs.flclashx = {
@@ -28,8 +29,11 @@ in
     };
     autostart = lib.mkOption {
       type = lib.types.bool;
-      default = true;
-      description = "Install a system-wide XDG autostart entry.";
+      default = false;
+      description = ''
+        Install an additional system-wide XDG autostart entry for all users.
+        Leave disabled to let FlClashX or the subscription control autostart.
+      '';
     };
     tunInterface = lib.mkOption {
       type = lib.types.str;
@@ -76,6 +80,31 @@ in
         RuntimeDirectoryMode = "0755";
         Restart = "on-failure";
         RestartSec = 5;
+      };
+    };
+
+    # launch_at_startup uses $HOME/.config even with a custom XDG_CONFIG_HOME.
+    # Start both units on login and on NixOS switches for logged-in users.
+    systemd.user.paths.flclashx-autostart = {
+      description = "Watch the FlClashX autostart entry";
+      wantedBy = [ "nixos-activation.service" ];
+      unitConfig.ConditionUser = cfg.user;
+      pathConfig.PathChanged = autostartEntry;
+    };
+
+    # PathChanged alone misses an entry that predates the watch.
+    systemd.user.services.flclashx-autostart = {
+      description = "Point the FlClashX autostart entry at the active NixOS launcher";
+      wantedBy = [ "nixos-activation.service" ];
+      unitConfig = {
+        ConditionUser = cfg.user;
+        ConditionPathExists = autostartEntry;
+        # A burst of GUI toggles and activation can exceed the default of 5.
+        StartLimitBurst = 30;
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.python3}/bin/python3 -I ${./fix-autostart.py}";
       };
     };
 
